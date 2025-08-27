@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<title>查个究竟 · Demo</title>
+	<style>
+		:root { --bg:#0b1220; --panel:#151b2b; --text:#e6ebff; --muted:#9aa4bf; --primary:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; }
+		*{ box-sizing:border-box; }
+		body{ margin:0; background:var(--bg); color:var(--text); font:16px/1.6 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial; }
+		.container{ max-width:960px; margin:0 auto; padding:24px; }
+		h1{ font-size:28px; margin:8px 0 6px; }
+		.sub{ color:var(--muted); margin-bottom:16px; }
+		.card{ background:var(--panel); border:1px solid #1f2937; border-radius:12px; padding:16px; margin-bottom:16px; }
+		.input{ width:100%; background:#0f1629; border:1px solid #25304a; color:var(--text); border-radius:10px; padding:12px 14px; outline:none; }
+		.row{ display:flex; gap:12px; align-items:center; }
+		.btn{ background:var(--primary); color:white; border:none; padding:10px 14px; border-radius:10px; cursor:pointer; }
+		.btn:disabled{ opacity:.6; cursor:not-allowed; }
+		.kv{ display:grid; grid-template-columns:120px 1fr; gap:8px 12px; }
+		.small{ color:var(--muted); font-size:12px; }
+		pre{ white-space:pre-wrap; word-break:break-word; background:#0f1629; border:1px solid #25304a; border-radius:10px; padding:12px; }
+	</style>
+</head>
+<body>
+	<div class="container">
+		<h1>查个究竟 · Demo</h1>
+		<div class="sub">输入任意观点或附加图片URL，演示对接大模型进行事实核查。</div>
+
+		<div class="card">
+			<div style="margin-bottom:8px;">观点/话题</div>
+			<textarea id="text" rows="4" class="input" placeholder="例如：每天喝醋可以软化血管？"></textarea>
+		</div>
+
+		<div class="card">
+			<div class="row">
+				<input id="image" class="input" placeholder="可选：图片URL（含 http/https）" />
+				<button id="submit" class="btn">查个究竟</button>
+			</div>
+			<div class="small" style="margin-top:8px;">示例图片：https://ark-project.tos-cn-beijing.ivolces.com/images/view.jpeg</div>
+		</div>
+
+		<div id="result" class="card" style="display:none;"></div>
+	</div>
+
+	<script>
+	const btn = document.getElementById('submit');
+	const out = document.getElementById('result');
+
+	function parseModelText(md) {
+		const text = (md || '').replace(/[\r\u00A0]/g, '');
+		const res = { conclusion: '', confidence: '', evidences: [] };
+		const conclMatch = text.match(/结论\s*[:：]\s*(真实|部分真实|虚假|无法证伪)/);
+		if (conclMatch) res.conclusion = conclMatch[1];
+		const confMatch = text.match(/可?信度\s*[:：]\s*(\d{1,3})/);
+		if (confMatch) res.confidence = confMatch[1];
+		// 证据要点块
+		let evidenceBlock = '';
+		const evHeader = text.match(/证据[要关]点[与及]?(来源)?\s*[:：]?/);
+		if (evHeader) {
+			const idx = text.indexOf(evHeader[0]);
+			evidenceBlock = text.slice(idx + evHeader[0].length);
+		} else {
+			// 如果没有标题，尝试在“结论/可信度”之后的段落中抓取列表
+			evidenceBlock = text;
+		}
+		const lines = evidenceBlock.split('\n')
+			.map(s => s.trim())
+			.filter(Boolean)
+			.filter(s => /^(\d+[\).、]|[-•])\s+/.test(s) || s.length > 0);
+		const bullets = [];
+		for (const s of lines) {
+			const m = s.match(/^(\d+[\).、]|[-•])\s+(.*)$/);
+			bullets.push(m ? m[2] : s);
+			if (bullets.length >= 5) break;
+		}
+		res.evidences = bullets.slice(0, 5);
+		return res;
+	}
+
+	function conclusionBadge(concl) {
+		switch (concl) {
+			case '真实': return '<span style="background:#0b3; color:#fff; padding:2px 8px; border-radius:999px;">真实</span>';
+			case '部分真实': return '<span style="background:#f59e0b; color:#111; padding:2px 8px; border-radius:999px;">部分真实</span>';
+			case '虚假': return '<span style="background:#ef4444; color:#fff; padding:2px 8px; border-radius:999px;">虚假</span>';
+			case '无法证伪': return '<span style="background:#6b7280; color:#fff; padding:2px 8px; border-radius:999px;">无法证伪</span>';
+			default: return '<span style="background:#334155; color:#fff; padding:2px 8px; border-radius:999px;">待判定</span>';
+		}
+	}
+
+	function renderStructured(contentText, raw) {
+		const parsed = parseModelText(contentText);
+		const concl = conclusionBadge(parsed.conclusion);
+		const conf = parsed.confidence ? `${parsed.confidence}` : '—';
+		const evList = parsed.evidences.map(e => `<li>${e}</li>`).join('') || '<li>暂无可提取证据要点</li>';
+		const rawHtml = `<details style="margin-top:10px;"><summary class="small">查看原始返回</summary><pre>${contentText || JSON.stringify(raw, null, 2)}</pre></details>`;
+		return `
+			<div class="kv" style="margin-bottom:10px;">
+				<div>结论</div><div>${concl}</div>
+				<div>可信度</div><div><strong>${conf}</strong> / 100</div>
+			</div>
+			<div style="margin:6px 0 8px;">证据要点</div>
+			<ol style="margin:0 0 8px 18px;">${evList}</ol>
+			${rawHtml}
+		`;
+	}
+	btn.addEventListener('click', async () => {
+		const text = document.getElementById('text').value.trim();
+		const image_url = document.getElementById('image').value.trim();
+		btn.disabled = true; btn.textContent = '核查中…'; out.style.display='none'; out.innerHTML='';
+		try {
+			const resp = await fetch('/api/check', { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ text, image_url: image_url || undefined }) });
+			const data = await resp.json();
+			out.style.display='block';
+			if (!resp.ok) { out.innerHTML = `<div>错误：${data.error || '请求失败'}</div><pre>${data.detail || ''}</pre>`; return; }
+			let contentRaw = data.raw?.choices?.[0]?.message?.content;
+			let content;
+			if (Array.isArray(contentRaw)) {
+				content = contentRaw.map(p => (typeof p === 'string' ? p : (p?.text || ''))).join('\n');
+			} else if (typeof contentRaw === 'string') {
+				content = contentRaw;
+			} else if (contentRaw && typeof contentRaw === 'object') {
+				content = contentRaw.text || JSON.stringify(contentRaw);
+			} else {
+				content = '';
+			}
+			out.innerHTML = renderStructured(content, data.raw);
+		} catch (e) {
+			out.style.display='block'; out.innerHTML = `<div>网络错误</div><pre>${e}</pre>`;
+		} finally {
+			btn.disabled = false; btn.textContent = '查个究竟';
+		}
+	});
+	</script>
+</body>
+</html>
